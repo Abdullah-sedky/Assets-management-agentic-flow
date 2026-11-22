@@ -1,0 +1,7 @@
+pandas>=2.2,<3
+finnhub-python>=2.4,<3
+pypdf>=5,<7
+python-dotenv>=1,<2
+requests>=2.31,<3
+vaderSentiment>=3.3,<4
+websockets>=13,<17

@@ -1,0 +1,40 @@
+{
+  "products": [
+    {
+      "product_key": "banque-misr-al-mongez-usd-100-4999",
+      "bank_name": "Banque Misr",
+      "product_name": "Al Mongez USD Savings - USD 100 to below 5,000",
+      "currency": "USD",
+      "annual_rate": 0.0166073,
+      "minimum_balance": 100.0,
+      "maximum_balance": 5000.0,
+      "interest_frequency": "monthly",
+      "effective_date": "2026-11-19",
+      "source": "https://www.banquemisr.com/-/media/Interest-rates/Interest-Rates-EN.pdf"
+    },
+    {
+      "product_key": "banque-misr-al-mongez-usd-5000-9999",
+      "bank_name": "Banque Misr",
+      "product_name": "Al Mongez USD Savings - USD 5,000 to below 10,000",
+      "currency": "USD",
+      "annual_rate": 0.0176073,
+      "minimum_balance": 5000.0,
+      "maximum_balance": 10000.0,
+      "interest_frequency": "monthly",
+      "effective_date": "2026-11-19",
+      "source": "https://www.banquemisr.com/-/media/Interest-rates/Interest-Rates-EN.pdf"
+    },
+    {
+      "product_key": "banque-misr-al-mongez-usd-10000-20000",
+      "bank_name": "Banque Misr",
+      "product_name": "Al Mongez USD Savings - USD 10,000 to 20,000",
+      "currency": "USD",
+      "annual_rate": 0.0176073,
+      "minimum_balance": 10000.0,
+      "maximum_balance": 20000.0,
+      "interest_frequency": "monthly",
+      "effective_date": "2026-11-19",
+      "source": "https://www.banquemisr.com/-/media/Interest-rates/Interest-Rates-EN.pdf"
+    }
+  ]
+}
