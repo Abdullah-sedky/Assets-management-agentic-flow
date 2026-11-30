@@ -1,0 +1,7 @@
+# New modules: common, research, decision_agent_ext, data_agents, orchestrator
+pandas>=2.2,<3
+pydantic>=2.6,<3
+openai>=1.40,<3   # client for the free Groq and Gemini OpenAI-compatible endpoints
+yfinance>=0.2.40,<1
+requests>=2.31,<3
+streamlit>=1.40,<2

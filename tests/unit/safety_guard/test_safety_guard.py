@@ -15,7 +15,7 @@ from wealth_investor.agents.decision_agent import (
     make_decisions,
     revise_action,
 )
-from wealth_investor.agents.safety_guard import check_action, review_plan
+from wealth_investor.agents.safety_guard import GuardStatus, check_action, review_plan
 
 
 ASSET_TYPES = {
@@ -127,7 +127,9 @@ def test_selling_a_disallowed_holding_is_allowed(sara):
 
 
 def test_spend_past_cash_is_blocked(sara):
-    portfolio = PortfolioState(cash=5_000)
+    # VNQ keeps the portfolio at 100,000 so the 40% share cap (40,000) is not
+    # the rule that fires first. Only 5,000 of it is cash.
+    portfolio = PortfolioState(cash=5_000, holdings={"VNQ": 95_000})
     report = review_plan(_plan(_buy("AAPL", 8_000)), sara, portfolio, ASSET_TYPES)
 
     assert report.request.rule == RuleCode.INSUFFICIENT_BALANCE
@@ -222,3 +224,81 @@ def test_disallowed_asset_is_reported_before_its_size(sara):
     report = review_plan(_plan(_buy("GLD", 50_000)), sara, portfolio, ASSET_TYPES)
 
     assert report.request.rule == RuleCode.ASSET_NOT_ALLOWED
+
+
+def test_status_is_an_enum_that_still_equals_its_text(sara):
+    report = review_plan(_plan(_buy("SPY", 1_000)), sara, PortfolioState(cash=sara.balance), ASSET_TYPES)
+
+    assert report.status is GuardStatus.APPROVED
+    assert report.status == "APPROVED"
+
+
+def test_buy_with_the_savings_symbol_is_rejected_as_malformed(sara):
+    portfolio = PortfolioState(cash=sara.balance)
+
+    with pytest.raises(ValueError):
+        check_action(_buy(SAVINGS, 30_000), sara, portfolio, ASSET_TYPES)
+
+
+def test_move_to_savings_with_a_stock_symbol_is_rejected_as_malformed(sara):
+    portfolio = PortfolioState(cash=sara.balance)
+    bad = ProposedAction(
+        action=ActionType.MOVE_TO_SAVINGS, symbol="SPY", amount=10_000, reason="bad",
+    )
+
+    with pytest.raises(ValueError):
+        check_action(bad, sara, portfolio, ASSET_TYPES)
+
+
+def test_action_without_a_symbol_is_rejected_as_malformed(sara):
+    portfolio = PortfolioState(cash=sara.balance)
+    bad = ProposedAction(action=ActionType.BUY, amount=1_000, reason="no symbol")
+
+    with pytest.raises(ValueError):
+        check_action(bad, sara, portfolio, ASSET_TYPES)
+
+
+def test_block_reports_the_portfolio_after_earlier_approved_actions(sara):
+    # GLD is sold first (+20,000 cash), then a 30,000 SPY buy breaks the limit.
+    portfolio = PortfolioState(cash=0, holdings={"GLD": 20_000, "VNQ": 80_000})
+    sell = ProposedAction(
+        action=ActionType.SELL, symbol="GLD", amount=20_000, reason="raise cash",
+    )
+    report = review_plan(_plan(sell, _buy("SPY", 30_000)), sara, portfolio, ASSET_TYPES)
+
+    assert report.status == GuardStatus.BLOCKED
+    assert report.portfolio_at_block.cash == 20_000
+    assert report.portfolio_at_block.holdings["GLD"] == 0
+    # the caller's own portfolio is untouched
+    assert portfolio.cash == 0
+
+
+def test_revision_with_portfolio_at_block_keeps_the_sale_cash(sara):
+    # GLD (10,000) is sold first, so 10,000 cash is free. The 15,000 SPY buy is
+    # then blocked for lack of cash. Revising with the portfolio at the block
+    # gives a 10,000 buy. Revising with the original portfolio (0 cash) would
+    # wrongly drop the buy.
+    portfolio = PortfolioState(cash=0, holdings={"GLD": 10_000, "VNQ": 90_000})
+    sell = ProposedAction(
+        action=ActionType.SELL, symbol="GLD", amount=10_000, reason="raise cash",
+    )
+    first = review_plan(_plan(sell, _buy("SPY", 15_000)), sara, portfolio, ASSET_TYPES)
+
+    assert first.request.rule == RuleCode.INSUFFICIENT_BALANCE
+
+    revised = revise_action(first.request, sara, first.portfolio_at_block)
+    wrong = revise_action(first.request, sara, portfolio)
+    second = review_plan(_plan(sell, revised), sara, portfolio, ASSET_TYPES)
+
+    assert revised.amount == 10_000
+    assert wrong.action == ActionType.NO_ACTION
+    assert second.status == GuardStatus.APPROVED
+
+
+def test_without_a_peak_a_big_loss_is_not_noticed(sara):
+    # Documents the limit: the guard only sees a drawdown when the caller
+    # passes peak_value. The pipeline must do that.
+    portfolio = PortfolioState(cash=70_000)
+    report = review_plan(_plan(_buy("SPY", 1_000)), sara, portfolio, ASSET_TYPES)
+
+    assert report.status == GuardStatus.APPROVED

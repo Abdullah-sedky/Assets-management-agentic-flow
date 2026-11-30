@@ -277,3 +277,41 @@ The next agent should:
 4. Read the applicable balance tier from `bank_savings_rates`.
 5. Wait for enough bars before calculating forecasts or risk metrics.
 6. Treat missing or stale market data as `NO_ACTION`, never as a zero price.
+
+## Full workflow (debate, decision, safety)
+
+```text
+Technical (existing live Data Agent) ─┐
+Fundamental (yfinance, daily) ────────┼─▶ SQLite ─▶ Analysis Agent ─▶ AnalysisResult adapter
+Social sentiment (SentiSense/StockTwits)┘
+   ─▶ Bull vs Bear debate per asset ─▶ judge rating ─▶ debate-aware Decision Agent
+   ─▶ Safety Guard (block → revise loop) ─▶ recommendation + explanation
+```
+
+| New module | Role |
+|---|---|
+| `src/wealth_investor/common/` | shared schemas, settings (`config.py`), free LLM client (Groq + Gemini) |
+| `src/wealth_investor/data_agents/` | fundamental agent, social sentiment, runner (runs all three in parallel) |
+| `agents/analysis_agent/result_adapter.py` | packages Analysis output + SQLite data as `AnalysisResult` |
+| `src/wealth_investor/research/` | Bull/Bear negotiation (rule engine; optional LLM wording) |
+| `agents/decision_agent_ext/` | judge, debate-aware wrapper, Safety Guard loop, recommendation, LLM explain/chat |
+| `src/wealth_investor/orchestrator.py` | runs everything end to end |
+
+Existing agent code is not modified; new modules only call it.
+
+```powershell
+copy .env.example .env    # then fill in the free keys
+$env:PYTHONPATH="src"
+python -m wealth_investor.data_agents.runner --once        # fundamentals + social once
+python -m wealth_investor.data_agents.runner               # all three data agents, until Ctrl+C
+python orchestrator.py --profile moderate --no-llm         # end to end, template text
+python orchestrator.py --goal "I want growth but can't lose more than 10%" --chat
+python orchestrator.py --profile moderate --no-llm --offline   # no network: cached history
+```
+
+### Credits
+
+The Bull/Bear researcher debate and the five-level judge scale are re-implemented
+from the design of [TradingAgents](https://github.com/TauricResearch/TradingAgents)
+(TauricResearch, Apache-2.0), with explicit argument weights so outcomes are computed,
+not generated.

@@ -18,9 +18,23 @@ Rule order for one action, first failure wins:
    above max_asset_share of the portfolio.
 5. INSUFFICIENT_BALANCE — spending more cash than is available, or selling
    more of a symbol than the portfolio holds.
+
+What the caller (the pipeline) must supply:
+
+- peak_value: the portfolio's highest value so far, in USD. Without it the
+  guard cannot see a drawdown and only honours portfolio.trading_halted.
+- asset_types: symbol -> asset_type, from configs/data_live.json.
+
+While trading is halted every buy, sell and savings move is blocked, so the
+user cannot sell during a halt either. Only NO_ACTION passes.
+
+A malformed action (for example BUY with symbol SAVINGS) is a bug in the
+caller, not a broken user rule, so it raises ValueError instead of returning
+a RevisionRequest.
 """
 
 from dataclasses import dataclass, field
+from enum import Enum
 
 from pydantic import BaseModel, Field
 
@@ -44,14 +58,28 @@ TOLERANCE = 0.01
 MARKET_ACTIONS = (ActionType.BUY, ActionType.SELL)
 
 
-class GuardReport(BaseModel):
-    """Result of checking a whole DecisionPlan, in order."""
+class GuardStatus(str, Enum):
+    """Overall result of reviewing a plan."""
 
-    status: str  # "APPROVED", "BLOCKED", or "HALTED"
+    APPROVED = "APPROVED"
+    BLOCKED = "BLOCKED"
+    HALTED = "HALTED"
+
+
+class GuardReport(BaseModel):
+    """Result of checking a whole DecisionPlan, in order.
+
+    portfolio_at_block is the portfolio after the approved actions and just
+    before the blocked one. Pass it to revise_action so the revised amount is
+    based on the real cash and holdings at that point in the plan.
+    """
+
+    status: GuardStatus
     trading_halted: bool = False
     request: RevisionRequest | None = None
     message: str = ""
     approved_actions: list[ProposedAction] = Field(default_factory=list)
+    portfolio_at_block: PortfolioState | None = None
 
 
 @dataclass
@@ -134,6 +162,8 @@ def check_action(
 
     if action.action == ActionType.NO_ACTION:
         return None
+
+    _validate_shape(action)
 
     if stop_loss_triggered(portfolio, profile, peak_value):
         return _block(
@@ -225,13 +255,18 @@ def review_plan(
             peak_value if halted else None,
         )
         if request is not None:
-            status = "HALTED" if request.rule == RuleCode.STOP_LOSS_HALT else "BLOCKED"
+            status = (
+                GuardStatus.HALTED
+                if request.rule == RuleCode.STOP_LOSS_HALT
+                else GuardStatus.BLOCKED
+            )
             return GuardReport(
                 status=status,
                 trading_halted=halted,
                 request=request,
                 message=request.message,
                 approved_actions=approved,
+                portfolio_at_block=books.as_state(),
             )
         if action.action != ActionType.NO_ACTION:
             books.apply(action)
@@ -245,11 +280,26 @@ def review_plan(
         message = "No trades to check."
 
     return GuardReport(
-        status="APPROVED",
+        status=GuardStatus.APPROVED,
         trading_halted=halted,
         message=message,
         approved_actions=approved,
     )
+
+
+def _validate_shape(action: ProposedAction) -> None:
+    """Reject actions whose action type and symbol do not belong together."""
+
+    if not action.symbol:
+        raise ValueError(f"{action.action.value} needs a symbol.")
+    if action.action == ActionType.MOVE_TO_SAVINGS and action.symbol != SAVINGS:
+        raise ValueError(
+            f"MOVE_TO_SAVINGS must use the symbol {SAVINGS}, got {action.symbol}."
+        )
+    if action.action == ActionType.BUY and action.symbol == SAVINGS:
+        raise ValueError(
+            f"BUY cannot target {SAVINGS}; use MOVE_TO_SAVINGS to deposit."
+        )
 
 
 def _category(symbol: str | None, asset_types: dict[str, str]) -> str | None:
