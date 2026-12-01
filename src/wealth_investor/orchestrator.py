@@ -211,7 +211,7 @@ def run_pipeline(
         plan=outcome.plan, profile=profile, guard_status=outcome.status,
         approved_actions=outcome.approved_actions, ratings=ratings, debates=debates,
         revisions=outcome.rounds, recommendation=rec, recommendation_note=rec_note,
-        explanation=text, fact_sheet=facts, warnings=warnings, analyses=results,
+        explanation=text, fact_sheet=facts, warnings=warnings,
     )
 
     if log:

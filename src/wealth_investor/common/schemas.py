@@ -103,4 +103,3 @@ class DecisionOutput(BaseModel):
     explanation: str = ""
     fact_sheet: dict = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
-    analyses: list[AnalysisResult] = Field(default_factory=list)
