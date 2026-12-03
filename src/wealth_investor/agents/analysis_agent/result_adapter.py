@@ -110,6 +110,10 @@ def to_results(analysis: pd.DataFrame, savings_rate: float,
             earnings_yield=1.0 / pe if pe and pe > 0 else None,
             dividend_yield=_num(f.get("dividend_yield")),
             savings_rate=savings_rate,
+            last_stored_price=_num(row.get("last_stored_price")),
+            price_time=str(row["price_time"]) if pd.notna(row.get("price_time")) else None,
+            provisional_next_return=_num(row.get("provisional_next_return")),
+            live_status=row.get("live_status"),
         ))
 
     return results
@@ -121,5 +125,5 @@ def run_and_adapt(savings_rate: float, history: pd.DataFrame | None = None,
 
     from wealth_investor.agents.analysis_agent import run_analysis
 
-    analysis = run_analysis(history)
+    analysis = run_analysis(history, db_path=db_path)
     return analysis, to_results(analysis, savings_rate, db_path)

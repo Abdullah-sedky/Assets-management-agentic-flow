@@ -40,7 +40,7 @@ def run_technical(stop: threading.Event, db_path: Path = DATABASE_PATH) -> None:
 
         watcher = asyncio.create_task(watch())
         try:
-            await DataAgent().run(DEFAULT_CONFIG, stop_event=stop_async)
+            await DataAgent().run(DEFAULT_CONFIG, stop_event=stop_async, db_path=db_path)
         finally:
             watcher.cancel()
 

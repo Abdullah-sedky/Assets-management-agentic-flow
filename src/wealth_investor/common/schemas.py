@@ -32,6 +32,10 @@ class AnalysisResult(BaseModel):
     earnings_yield: float | None = None  # 1 / trailing P/E
     dividend_yield: float | None = None  # fraction
     savings_rate: float = Field(ge=0)  # fraction, Banque Misr USD
+    last_stored_price: float | None = None
+    price_time: str | None = None
+    provisional_next_return: float | None = None
+    live_status: str | None = None
 
 
 class Argument(BaseModel):
@@ -96,6 +100,7 @@ class DecisionOutput(BaseModel):
     guard_status: str
     approved_actions: list = Field(default_factory=list)
     ratings: dict[str, str] = Field(default_factory=dict)
+    analyses: list[AnalysisResult] = Field(default_factory=list)
     debates: list[DebateResult] = Field(default_factory=list)
     revisions: list[RevisionRound] = Field(default_factory=list)
     recommendation: OutsideConstraintRecommendation | None = None

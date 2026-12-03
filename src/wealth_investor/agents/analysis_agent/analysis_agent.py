@@ -2,6 +2,7 @@
 
 import argparse
 import time
+from pathlib import Path
 
 import pandas as pd
 
@@ -10,7 +11,6 @@ from .display import print_results
 from .forecasting import forecast_returns
 from .live_forecasting import (
     add_provisional_live_forecasts,
-    provisional_next_session_forecast,
 )
 from .risk_metrics import calculate_risk_metrics
 
@@ -22,12 +22,12 @@ def analyze_assets(data: pd.DataFrame) -> pd.DataFrame:
     return pd.merge(forecasts, risks, on="symbol", validate="one_to_one")
 
 
-def run_analysis(history: pd.DataFrame | None = None) -> pd.DataFrame:
+def run_analysis(history: pd.DataFrame | None = None, *, db_path: Path | None = None) -> pd.DataFrame:
     """Run daily models, then produce live next-session scenario estimates."""
     if history is None:
         history = load_historical_data()
     results = analyze_assets(history)
-    live_prices, news = load_database_updates()
+    live_prices, news = load_database_updates(db_path)
     results = results.merge(live_prices, on="symbol", how="left")
     results = results.merge(news, on="symbol", how="left")
     last_dates = history.groupby("symbol")["date"].max()

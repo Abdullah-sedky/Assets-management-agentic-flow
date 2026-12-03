@@ -760,9 +760,10 @@ class DataAgent:
         config_path: Path,
         *,
         stop_event: asyncio.Event | None = None,
+        db_path: Path | None = None,
     ) -> LiveRunResult:
         config = load_config(config_path)
-        database_path = _repository_path(
+        database_path = db_path if db_path is not None else _repository_path(
             self.repository_root, str(config["database_path"])
         )
         provider = self.provider

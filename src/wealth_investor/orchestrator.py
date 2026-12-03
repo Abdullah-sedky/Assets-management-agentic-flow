@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from wealth_investor.agents.analysis_agent import analyze_assets
+from wealth_investor.agents.analysis_agent import run_analysis
 from wealth_investor.agents.analysis_agent.result_adapter import to_results
 from wealth_investor.agents.decision_agent import (
     PortfolioState,
@@ -178,15 +178,25 @@ def run_pipeline(
     savings_rate = load_savings_rate(profile.balance) if savings_rate is None else savings_rate
     peak = max(peak_value or 0.0, portfolio.total_value())
 
-    # 2. Analysis Agent (unchanged) + adapter
+    # 2. Analysis Agent + adapter
     history = prices if prices is not None else load_prices(db_path, offline, warnings)
     try:
-        analysis = analyze_assets(history) if history is not None and not history.empty else None
+        analysis = (
+            run_analysis(history, db_path=db_path)
+            if history is not None and not history.empty else None
+        )
     except ValueError as error:
         analysis = None
         warnings.append(f"Analysis failed: {error}")
     if analysis is None:
         warnings.append("No analysis available; the Decision Agent will propose no action.")
+    else:
+        live_returns = analysis["provisional_next_return"].where(
+            analysis["live_status"].eq("Provisional")
+        )
+        analysis["predicted_next_return"] = live_returns.combine_first(
+            analysis["predicted_next_return"]
+        )
     results = to_results(analysis, savings_rate, db_path) if analysis is not None else []
 
     # 3. Bull/Bear debate per asset, judged by the Decision Agent
@@ -209,7 +219,7 @@ def run_pipeline(
 
     output = DecisionOutput(
         plan=outcome.plan, profile=profile, guard_status=outcome.status,
-        approved_actions=outcome.approved_actions, ratings=ratings, debates=debates,
+        approved_actions=outcome.approved_actions, ratings=ratings, analyses=results, debates=debates,
         revisions=outcome.rounds, recommendation=rec, recommendation_note=rec_note,
         explanation=text, fact_sheet=facts, warnings=warnings,
     )

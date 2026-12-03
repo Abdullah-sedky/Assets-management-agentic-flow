@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
+from wealth_investor.common.config import DATABASE_PATH
 
 SYMBOLS = ["SPY", "QQQ", "VNQ", "GLD", "AAPL"]
-DATABASE_PATH = Path("data/live/market_data.sqlite3")
 
 def load_historical_data() -> pd.DataFrame:
     """Download completed daily sessions; retain raw closes for live comparisons."""
@@ -52,39 +52,42 @@ def load_historical_data() -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def load_database_updates():
-    """Read latest 60-second price bar and stored news sentiment per symbol."""
-    if not DATABASE_PATH.is_file():
-        raise FileNotFoundError(f"Data Agent database not found: {DATABASE_PATH}")
+def load_database_updates(db_path: Path | None = None):
+    """Read the latest saved price bar and news sentiment per symbol."""
+    path = Path(DATABASE_PATH if db_path is None else db_path).resolve()
+    live_prices = pd.DataFrame(columns=["symbol", "last_stored_price", "price_time"])
+    news = pd.DataFrame(columns=["symbol", "news_count", "avg_news_sentiment"])
+    if not path.is_file():
+        return live_prices, news
 
-    with sqlite3.connect(DATABASE_PATH, timeout=10) as db:
-        live_prices = pd.read_sql_query(
-            """
-            SELECT b.symbol, b.close AS last_stored_price,
-                   b.window_end AS price_time
-            FROM market_bars AS b
-            JOIN (
-                SELECT symbol, MAX(window_end) AS latest_window
-                FROM market_bars
-                WHERE interval_seconds = 60
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10) as db:
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        )}
+        if "market_bars" in tables:
+            live_prices = pd.read_sql_query(
+                """
+                SELECT symbol, close AS last_stored_price, window_end AS price_time
+                FROM (
+                    SELECT symbol, close, window_end,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY symbol
+                               ORDER BY window_end DESC, interval_seconds, window_start DESC
+                           ) AS bar_rank
+                    FROM market_bars
+                )
+                WHERE bar_rank = 1
+                """, db
+            )
+        if "financial_news" in tables:
+            news = pd.read_sql_query(
+                """
+                SELECT symbol, COUNT(*) AS news_count,
+                       AVG(sentiment_score) AS avg_news_sentiment
+                FROM financial_news
                 GROUP BY symbol
-            ) AS latest
-              ON b.symbol = latest.symbol
-             AND b.window_end = latest.latest_window
-            WHERE b.interval_seconds = 60
-            """, db
-        )
-        news = pd.read_sql_query(
-            """
-            SELECT symbol, COUNT(*) AS news_count,
-                   AVG(sentiment_score) AS avg_news_sentiment
-            FROM financial_news
-            GROUP BY symbol
-            """, db
-        )
+                """, db
+            )
 
-    live_prices = live_prices.sort_values(
-        "price_time", ascending=False
-    ).drop_duplicates("symbol", keep="first")
     return live_prices, news
 

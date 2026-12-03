@@ -72,18 +72,24 @@ def add_provisional_live_forecasts(
             results.at[i, "live_status"] = "Outside regular session"
             continue
         symbol_history = history[history["symbol"] == asset["symbol"]]
-        session_date = bar_ny.strftime("%Y-%m-%d")
-        if symbol_history["date"].max() >= session_date:
+        session_date = bar_ny.tz_localize(None).normalize()
+        history_dates = pd.to_datetime(symbol_history["date"])
+        if history_dates.max() >= session_date:
             results.at[i, "live_status"] = "Session already in history"
             continue
         previous_sessions = symbol_history[
-            symbol_history["date"] < session_date
+            history_dates < session_date
         ].sort_values("date")
         if len(previous_sessions) < 40:
             results.at[i, "live_status"] = "Insufficient history"
             continue
 
-        previous_raw_close = float(previous_sessions.iloc[-1]["close"])
+        previous_raw_close = pd.to_numeric(
+            previous_sessions.iloc[-1].get("close"), errors="coerce"
+        )
+        if pd.isna(previous_raw_close) or previous_raw_close <= 0:
+            results.at[i, "live_status"] = "No previous closing price"
+            continue
         live_day_return = float(price) / previous_raw_close - 1.0
         results.at[i, "live_day_change"] = live_day_return
         results.at[i, "provisional_next_return"] = (
