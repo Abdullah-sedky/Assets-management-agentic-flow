@@ -11,6 +11,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DATABASE_PATH = REPO_ROOT / "data" / "live" / "market_data.sqlite3"
+# User data (accounts, goals, plan history, practice portfolios) lives apart from market data
+USERS_DATABASE_PATH = REPO_ROOT / "data" / "users" / "wealthguard_users.sqlite3"
 
 SYMBOLS = ["SPY", "QQQ", "VNQ", "GLD", "AAPL"]
 

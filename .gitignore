@@ -10,6 +10,7 @@ data/raw/*
 data/interim/*
 data/processed/*
 data/live/*
+data/users/*
 !data/**/.gitkeep
 models/*
 !models/.gitkeep

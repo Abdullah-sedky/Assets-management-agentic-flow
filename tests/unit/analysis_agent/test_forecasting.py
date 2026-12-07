@@ -43,6 +43,8 @@ def test_forecasting():
     # Errors cannot be negative
     assert results["mae"].iloc[0] >= 0
     assert results["rmse"].iloc[0] >= 0
+    assert results["training_start"].iloc[0] == days[6]
+    assert results["training_through"].iloc[0] == days[-1]
 
 
 def test_not_enough_data():

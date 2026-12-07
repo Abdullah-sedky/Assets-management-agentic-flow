@@ -39,6 +39,7 @@ def forecast_returns(data: pd.DataFrame) -> pd.DataFrame:
 
         # The return we want to predict
         asset["next_return"] = returns.shift(-1)
+        asset["target_date"] = asset["date"].shift(-1)
 
         # The i inputs used by our models
         features = [f"return_day_{i}" for i in range(5)]
@@ -120,6 +121,8 @@ def forecast_returns(data: pd.DataFrame) -> pd.DataFrame:
             "predicted_next_return": float(next_prediction),
             "mae": best["mae"],
             "rmse": best["rmse"],
+            "training_start": history["target_date"].iloc[0],
+            "training_through": history["target_date"].iloc[-1],
         })
 
     return pd.DataFrame(results)

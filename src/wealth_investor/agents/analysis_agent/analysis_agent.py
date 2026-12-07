@@ -25,7 +25,9 @@ def analyze_assets(data: pd.DataFrame) -> pd.DataFrame:
 def run_analysis(history: pd.DataFrame | None = None, *, db_path: Path | None = None) -> pd.DataFrame:
     """Run daily models, then produce live next-session scenario estimates."""
     if history is None:
-        history = load_historical_data()
+        history = load_historical_data(db_path)
+    if history.empty:
+        raise ValueError("No completed daily prices are available for training")
     results = analyze_assets(history)
     live_prices, news = load_database_updates(db_path)
     results = results.merge(live_prices, on="symbol", how="left")
@@ -37,6 +39,7 @@ def run_analysis(history: pd.DataFrame | None = None, *, db_path: Path | None = 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="WealthGuard Analysis Agent")
+    parser.add_argument("--offline", action="store_true", help="Use saved daily history without downloading")
     parser.add_argument("--watch", action="store_true", help="Refresh automatically")
     parser.add_argument("--interval", type=int, default=60,
                         help="Seconds between SQLite refreshes (default 60)")
@@ -46,22 +49,17 @@ def main() -> None:
     if args.interval < 10 or args.history_refresh_minutes < 1:
         parser.error("--interval must be >= 10 and --history-refresh-minutes >= 1")
 
-    history = None
-    last_history_fetch = 0.0
+    last_history_fetch = float("-inf")
     try:
         while True:
             now = time.monotonic()
-            if (history is None or
-                    now - last_history_fetch >= args.history_refresh_minutes * 60):
-                try:
-                    updated = load_historical_data()
-                    history = updated
-                    print("\nHistorical daily prices refreshed.")
-                except Exception as exc:
-                    if history is None:
-                        raise
-                    print(f"Historical refresh unavailable; using cached history: {exc}")
+            refresh = not args.offline and now - last_history_fetch >= args.history_refresh_minutes * 60
+            warnings: list[str] = []
+            history = load_historical_data(refresh=refresh, warnings=warnings)
+            if refresh:
                 last_history_fetch = now
+            for warning in warnings:
+                print(warning)
 
             results = run_analysis(history)
             print(f"\nRefresh at {pd.Timestamp.now(tz='America/New_York'):%Y-%m-%d %H:%M:%S} New York")

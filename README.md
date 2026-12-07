@@ -295,11 +295,15 @@ Social sentiment (SentiSense/StockTwits)┘
 | `agents/analysis_agent/result_adapter.py` | packages Analysis output + SQLite data as `AnalysisResult` |
 | `src/wealth_investor/research/` | Bull/Bear negotiation (rule engine; optional LLM wording) |
 | `agents/decision_agent_ext/` | judge, debate-aware wrapper, Safety Guard loop, recommendation, LLM explain/chat |
-| `src/wealth_investor/orchestrator.py` | runs everything end to end |
+| `src/wealth_investor/orchestrator.py` | runs the agent workflow through LangGraph |
+| `src/wealth_investor/pipeline/workflow_graph.py` | defines the agent handoffs and Safety Guard revision routes |
 
-Existing agent code is not modified; new modules only call it.
+Open **Agent workflow** on the Streamlit results page to see the graph that
+runs the orchestrator, including the route from a blocked plan through revision
+and back to the Safety Guard.
 
 ```powershell
+python -m pip install -r src\wealth_investor\common\requirements.txt
 copy .env.example .env    # then fill in the free keys
 $env:PYTHONPATH="src"
 python -m wealth_investor.data_agents.runner --once        # fundamentals + social once
@@ -307,6 +311,177 @@ python -m wealth_investor.data_agents.runner               # all three data agen
 python orchestrator.py --profile moderate --no-llm         # end to end, template text
 python orchestrator.py --goal "I want growth but can't lose more than 10%" --chat
 python orchestrator.py --profile moderate --no-llm --offline   # no network: cached history
+```
+
+## Run the project with the UI
+
+The Streamlit app runs the whole chain (data, analysis, Bull/Bear debate,
+decision, Safety Guard, recommendation, explanation) from the browser.
+Nothing is bought or sold. Run every command from the repository root in
+PowerShell.
+
+### 1. Install (first time only)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install `
+  -r src\wealth_investor\common\requirements.txt `
+  -r src\wealth_investor\agents\data_agent\requirements.txt `
+  -r src\wealth_investor\agents\analysis_agent\requirements.txt `
+  -r src\wealth_investor\agents\decision_agent\requirements.txt `
+  -r src\wealth_investor\app\requirements.txt
+```
+
+### 2. Add the keys
+
+```powershell
+copy .env.example .env
+```
+
+Fill in the free keys in `.env`. All of them are optional:
+
+| Key | Used for | Without it |
+|---|---|---|
+| `GROQ_API_KEY` (or `GEMINI_API_KEY`) | reading the goal sentence, debate wording, plan explanation, chat | rule-based parsing and template text |
+| `FINNHUB_API_KEY` | live prices and news | no live quotes or news sentiment |
+| `SENTISENSE_API_KEY` | social sentiment | StockTwits, or no social score |
+
+### 3. Collect data (optional, recommended)
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+$env:PYTHONPATH="src"
+python -m wealth_investor.data_agents.runner --once     # fundamentals + social once
+```
+
+For live market data keep the data agents running in a second terminal:
+
+```powershell
+python -m wealth_investor.data_agents.runner            # until Ctrl+C
+```
+
+Without this step the app still runs; it shows "no heartbeat" notices.
+
+### 4. Start the app
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+streamlit run src\wealth_investor\app\streamlit_app.py
+```
+
+It opens at <http://localhost:8501>.
+
+### 5. Use it
+
+| Tab | What it does |
+|---|---|
+| **Run the agents** | Write a goal (or click an example) and press **Run the agents** |
+| **My portfolio** | Presets, risk level, allowed asset types, money limits, stop-loss |
+| **Market data** | Live quotes, price history, news and data-feed status |
+| **Tests** | Runs pytest from the browser, by agent or all at once |
+
+After a run, the results show:
+
+- the Safety Guard verdict, approved steps, cash left and safety rounds;
+- the plan in words (language model or template);
+- tabs: **Debates**, **Decision**, **Safety rounds**, **Analysis**;
+- **Ask about this plan**: a chat that answers from this run's numbers only.
+
+Toggles on the **Run the agents** page:
+
+- **Use the language model**: needs a key in `.env`.
+- **Use cached prices only**: no download; uses the history saved in SQLite
+  by an earlier online run.
+
+### 6. Scenarios to try
+
+| Scenario | How | Expected |
+|---|---|---|
+| Normal run | My portfolio → **Fresh start**, risk **moderate**, Run | Approved plan with debates and safety rounds |
+| Too concentrated | Preset **Too concentrated**, Run | Part of SPY is sold to respect the one-asset limit |
+| Stop-loss | Preset **Drawdown drill**, Run | Trading is halted; no trades and no recommendations |
+| Offline | Turn on **Use cached prices only** | Runs from saved history |
+
+### Filling data gaps (when the PC was off)
+
+The live Data Agent saves only what arrives while it runs. The gap sync
+(`src/wealth_investor/data_agents/sync.py`) fetches what was missed and stores it
+in the same tables, so the history has no holes. A bookmark per dataset and
+stock (table `sync_state`) records how far the data is complete; each run starts
+from there.
+
+| Data | Source | How far back a gap can be filled |
+|---|---|---|
+| News + headline sentiment | Finnhub (`FINNHUB_API_KEY`) | up to 365 days |
+| 1-minute price bars | Yahoo Finance | about 29 days; minutes the live agent already saved are kept |
+| Daily closes | Yahoo Finance | no limit; only new days are added |
+| Savings rates | the live agent's latest rate | every rate seen is kept in `bank_savings_rate_history` |
+| Exchange rates (EGP) | Central Bank of Egypt historical-data page | from 25 Nov 2014; buy and sell for 9 currencies in `cbe_exchange_rates` |
+
+It runs automatically when the data agents start (then every 6 hours) and when
+the app starts. The profile page shows how far each dataset is complete and has
+an **Update market data now** button. To run it by hand:
+
+```powershell
+$env:PYTHONPATH="src"
+python -m wealth_investor.data_agents.sync
+```
+
+Fundamentals, social sentiment and individual live trades are snapshots of the
+moment and cannot be fetched for past days.
+
+### The Decision Agent's reasoning and chat
+
+After a run, the result page shows **Why the Decision Agent chose this**: a
+plain-language explanation, each decision with its reason, what was not
+bought and why, the Bull vs Bear debate behind each rating, and the Safety
+Guard rounds. Below it, **Ask the Decision Agent** answers questions about the
+plan; asking for a change ("less risk", "add gold") re-runs the plan only
+after you press **Yes**.
+
+The explanation and the chat use a language model when an API key is in `.env`:
+
+```text
+GROQ_API_KEY=your-key     # free key from console.groq.com (used first)
+GEMINI_API_KEY=your-key   # optional backup, from aistudio.google.com
+```
+
+Restart the app after editing `.env`. The review page then shows **Explain
+with the language model** switched on. The model only rewords facts the agents
+computed: a reply containing a number the agents did not produce is discarded
+and template text is shown instead. Without a key everything still works with
+template text.
+
+### User accounts and the user database
+
+The app asks you to sign in or create an account first. User data is kept in
+its own SQLite file, apart from the agents' market data:
+
+| File | Holds |
+|---|---|
+| `data/live/market_data.sqlite3` | market data only: prices, news, fundamentals, sentiment |
+| `data/users/wealthguard_users.sqlite3` | accounts, saved goals, plan history, each user's practice portfolio |
+
+| Table | Contents |
+|---|---|
+| `users` | username (unique, case-insensitive), salted scrypt password hash, created / last sign-in time |
+| `user_goals` | every goal a user submitted and the settings read from it; the latest one fills the goal box |
+| `plan_runs` | every plan the agents produced: settings, Safety Guard verdict, trades, explanation, when it was applied |
+| `paper_accounts`, `paper_trades`, `paper_values` | one practice portfolio per user: starting cash, trades, value history |
+
+- Passwords are never stored, only their hashes. Each user sees only their own data.
+- The first account created takes over the practice portfolio that older
+  versions kept in `market_data.sqlite3`; the market database is only read.
+- `data/users/` is git-ignored, so accounts never reach GitHub.
+- Code: `src/wealth_investor/users/` (database and accounts) and
+  `src/wealth_investor/portfolio/paper.py` (per-user practice portfolio).
+
+### Run the tests from the terminal
+
+```powershell
+$env:PYTHONPATH="src"
+python -m pytest -q
 ```
 
 ### Credits

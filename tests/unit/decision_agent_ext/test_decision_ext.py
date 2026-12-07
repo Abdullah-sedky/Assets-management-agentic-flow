@@ -198,7 +198,152 @@ def test_intents_map_requests_to_profile_changes():
 
 def test_answer_question_works_offline():
     answer, intent = answer_question("why SPY?", FACTS)
-    assert "SPY: rated Buy" in answer and intent["kind"] == "question"
+    assert intent["kind"] == "question"
+    assert "$20,000.00 into the SPY stock fund" in answer
+    assert "could earn about 12.6% a year" in answer
+    assert "Bull" not in answer and "forecast positive" not in answer
+
+
+def test_follow_up_about_the_rest_of_the_money_uses_remaining_cash():
+    facts = {**FACTS, "cash_after_plan": "$16,000.00"}
+    answer, intent = answer_question("what will u do with the rest of the money", facts)
+    assert intent["kind"] == "question"
+    assert "$16,000.00 left as cash" in answer
+
+
+def test_chat_resolves_them_to_leftover_cash_and_explains_why():
+    facts = {**FACTS, "actions": [{
+        **FACTS["actions"][0],
+        "reason": "Amount limited by the $20,000.00 per-transaction limit.",
+    }]}
+    history = [
+        {"role": "user", "text": "what will u do with the rest of the money"},
+        {"role": "agent", "text": "You'd have $16,000.00 left as cash."},
+    ]
+    answer, _ = answer_question("why didnt u invest them", facts, history)
+    assert "Your limits capped how much" in answer
+    assert "outside the investment types you allowed" in answer
+
+
+def test_cash_follow_up_works_from_the_opening_plan_and_after_a_failed_reply():
+    question = "why didnt u invest them"
+    facts = {**FACTS, "summary": "Keep $16,000.00 as cash."}
+    unhelpful_reply = "I don't have enough detail to answer that from this plan."
+    histories = [[], [{"role": "user", "text": question},
+                      {"role": "agent", "text": unhelpful_reply}]]
+    for history in histories:
+        answer, _ = answer_question(question, facts, history, llm=lambda _: unhelpful_reply)
+        assert "The unspent money stays in cash." in answer
+
+
+def test_chat_explains_why_this_money_stayed_in_cash():
+    facts = {**FACTS, "cash_after_plan": "$16,000.00"}
+    question = "whats is the money left not invested"
+    answer, _ = answer_question(question, facts)
+    assert "$16,000.00 left as cash" in answer
+
+    history = [{"role": "user", "text": question}, {"role": "agent", "text": answer}]
+    answer, _ = answer_question("why didnt u invest this money", facts, history)
+    assert "outside the investment types you allowed" in answer
+
+
+@pytest.mark.parametrize("question", ["what were these limits", "remind me of the limits",
+                                      "constraints?", "recap my caps"])
+def test_chat_lists_the_actual_limits_after_explaining_leftover_cash(question):
+    facts = {**FACTS, "profile": {
+        **FACTS["profile"],
+        "max_per_transaction": "$4,000.00",
+        "max_asset_share": "20.00%",
+        "stop_loss": "8.00%",
+    }}
+    history = [{"role": "agent", "text": "Your limits capped how much the plan could invest."}]
+    answer, intent = answer_question(question, facts, history)
+    assert intent["kind"] == "question"
+    assert "$4,000.00 per trade" in answer
+    assert "20.00% of the portfolio" in answer
+    assert "8.00% from its highest value" in answer
+
+
+def test_open_ended_chat_receives_project_and_saved_account_context():
+    facts = {**FACTS, "saved_account": {"plan_counts": {"plans": 3, "applied": 1}}}
+
+    def provider(prompt):
+        assert "PROJECT KNOWLEDGE" in prompt and "LangGraph" in prompt
+        assert '"plan_counts": {"plans": 3, "applied": 1}' in prompt
+        assert "Walk me through how this all fits together" in prompt
+        return "The research feeds a plan, then the Safety Guard reviews it."
+
+    answer, _ = answer_question("Walk me through how this all fits together", facts, llm=provider)
+    assert answer == "The research feeds a plan, then the Safety Guard reviews it."
+    assert "3 saved plans" in answer_question("Show me my plan history", facts)[0]
+    assert "LangGraph" in answer_question("How do the agents work together?", facts)[0]
+
+
+def test_portfolio_overview_works_before_a_practice_portfolio_is_saved():
+    facts = {**FACTS, "cash_after_plan": "$5,000.00", "portfolio_before_plan": {
+        "total": "$25,000.00", "cash": "$25,000.00", "savings": "$0.00", "holdings": {},
+    }}
+    answer, _ = answer_question("tell me everything about my portfolio", facts)
+    assert "$25,000.00 in cash" in answer
+    assert "Starting investments: none" in answer
+    assert "$20,000.00 into the SPY stock fund" in answer
+    assert "$5,000.00 left as cash" in answer
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("How much money did I start with?", "$25,000.00"),
+    ("What risk level did I choose?", "conservative"),
+    ("How much can I put into a single trade?", "$4,000.00"),
+    ("How much can I put into one investment?", "20.00%"),
+    ("What's my stop-loss?", "8.00%"),
+    ("What can I invest in?", "stocks and stock funds, bank savings"),
+    ("What was my original investment goal?", "I want to grow $25,000 slowly."),
+])
+def test_chat_answers_questions_about_the_profile_offline(question, expected):
+    facts = {**FACTS, "profile": {
+        "goal": "I want to grow $25,000 slowly.",
+        "balance": "$25,000.00",
+        "risk_level": "conservative",
+        "max_per_transaction": "$4,000.00",
+        "max_asset_share": "20.00%",
+        "stop_loss": "8.00%",
+        "allowed_categories": ["stocks", "savings"],
+    }}
+    answer, intent = answer_question(question, facts)
+    assert intent["kind"] == "question"
+    assert expected in answer
+
+
+@pytest.mark.parametrize("question", ["Explain it more simply", "in simpler terms"])
+def test_simplification_does_not_repeat_the_report(question):
+    for llm in (None, lambda prompt: template_explanation(FACTS),
+                lambda prompt: "You'll earn 99% this year."):
+        answer, intent = answer_question(question, FACTS, llm=llm)
+        assert intent["kind"] == "question"
+        assert "$20,000.00 into the SPY stock fund" in answer
+        assert "could earn about 12.6% a year" in answer
+        assert "Its value can fall." in answer
+
+
+def test_simplification_follows_the_investment_in_the_previous_question():
+    facts = {**FACTS, "actions": [{
+        "action": "BUY", "symbol": "AAPL", "amount": "$10,000.00",
+        "reason": "Buy Apple: worst past drop 33.4%. It beats savings. "
+                  "Amount limited by the $10,000.00 per-transaction limit.",
+    }, *FACTS["actions"]]}
+    history = [{"role": "user", "text": "Why AAPL?"}]
+    answer, _ = answer_question("in simpler terms", facts, history)
+    assert "could earn more than savings" in answer
+    assert "fallen 33.4%" in answer
+    assert "limit on any single purchase" in answer
+    assert "SPY" not in answer
+
+
+def test_follow_up_explains_a_term_without_suggesting_a_plan_change():
+    answer, intent = answer_question("What does lower volatility mean?", FACTS)
+    assert intent["kind"] == "question"
+    assert "price tends to swing" in answer
+    assert detect_intent("Why didn't you add gold?", FACTS)["kind"] == "question"
 
 
 def test_llm_client_falls_back_to_other_models_then_the_other_provider():

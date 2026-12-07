@@ -4,6 +4,8 @@
                prices; it also runs its news + VADER and savings-rate jobs)
   fundamental: new, daily yfinance fundamentals
   social     : new, daily SentiSense / StockTwits sentiment
+  sync       : fills the gaps since the last run (news, 1-minute bars, daily
+               closes, savings-rate history) at start and every 6 hours
 
 Each runs in its own thread; a failing agent logs an error heartbeat and the
 others keep going.
@@ -22,7 +24,23 @@ from pathlib import Path
 
 from wealth_investor.common.config import DATABASE_PATH, load_env
 
-from . import fundamental_agent, social_sentiment, store
+from . import fundamental_agent, social_sentiment, store, sync
+
+SYNC_EVERY_SECONDS = 6 * 3600
+
+
+def run_gap_sync(db_path: Path = DATABASE_PATH) -> None:
+    """Fetch whatever was missed while the PC was off; never stops the other agents."""
+    try:
+        sync.run_sync(db_path)
+    except Exception as error:
+        store.heartbeat("sync", "error", f"{type(error).__name__}: {error}", db_path)
+        print(f"gap sync failed: {error}")
+
+
+def run_sync_loop(stop: threading.Event, db_path: Path = DATABASE_PATH) -> None:
+    while not stop.wait(SYNC_EVERY_SECONDS):
+        run_gap_sync(db_path)
 
 
 def run_technical(stop: threading.Event, db_path: Path = DATABASE_PATH) -> None:
@@ -66,6 +84,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     load_env()
 
+    run_gap_sync(args.db)  # catch up on everything missed since the last run
+
     if args.once:
         print("fundamentals errors:", fundamental_agent.collect_once(db_path=args.db) or "none")
         print("social sources:", social_sentiment.collect_once(db_path=args.db))
@@ -76,6 +96,7 @@ def main(argv: list[str] | None = None) -> None:
         "technical": lambda: run_technical(stop, args.db),
         "fundamental": lambda: fundamental_agent.run_forever(stop, args.db),
         "social": lambda: social_sentiment.run_forever(stop, args.db),
+        "sync": lambda: run_sync_loop(stop, args.db),
     }
     threads = [threading.Thread(target=fn, name=name, daemon=True) for name, fn in agents.items()]
     for thread in threads:

@@ -3,6 +3,36 @@
 import pytest
 
 from wealth_investor.agents.decision_agent import RiskLevel, parse_goal
+from wealth_investor.agents.decision_agent.goal_parser import extract_goal
+
+
+def test_practice_goal_requires_explicit_settings_when_no_fallback_is_supplied():
+    with pytest.raises(ValueError, match="investment budget, risk preference"):
+        extract_goal("I want steady growth. Stop trading if my portfolio falls 10%.")
+
+
+def test_practice_goal_extracts_all_settings_from_one_paragraph():
+    profile, supplied = extract_goal(
+        "I have $50,000. I want steady growth with moderate risk. "
+        "Keep each trade under $10,000 and put no more than 25% in any one investment. "
+        "Stop trading if my portfolio falls 10%. I'm open to stocks and savings.",
+        100_000,
+    )
+    assert profile.balance == 50_000
+    assert profile.max_per_transaction == 10_000
+    assert profile.max_asset_share == 0.25
+    assert profile.stop_loss == 0.10
+    assert profile.risk_level == RiskLevel.MODERATE
+    assert profile.allowed_categories == ["stocks", "savings"]
+    assert len(supplied) == 6
+
+
+def test_practice_goal_budget_overrides_fallback_and_honors_exclusions():
+    profile, supplied = extract_goal("My budget is $50k. Avoid gold and property funds.",
+                                     42_000)
+    assert profile.balance == 50_000
+    assert profile.allowed_categories == ["stocks", "savings"]
+    assert supplied == {"balance", "allowed_categories"}
 
 
 def test_growth_with_loss_limit_is_moderate():

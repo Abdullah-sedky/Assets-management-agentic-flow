@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +26,7 @@ import pandas as pd
 from wealth_investor.agents.analysis_agent import run_analysis
 from wealth_investor.agents.analysis_agent.result_adapter import to_results
 from wealth_investor.agents.decision_agent import (
+    ActionType,
     PortfolioState,
     RiskLevel,
     UserProfile,
@@ -32,20 +34,23 @@ from wealth_investor.agents.decision_agent import (
     load_savings_rate,
     parse_goal,
 )
-from wealth_investor.agents.decision_agent.explanations import money, pct
+from wealth_investor.agents.decision_agent.explanations import money
 from wealth_investor.agents.decision_agent.goal_parser import (
     DEFAULT_ASSET_SHARE,
     DEFAULT_STOP_LOSS,
     DEFAULT_TRANSACTION_SHARE,
 )
 from wealth_investor.agents.decision_agent_ext.debate_aware import make_debate_aware_decisions
-from wealth_investor.agents.decision_agent_ext.guard_loop import negotiate
+from wealth_investor.agents.decision_agent_ext.guard_loop import check_plan, revise_blocked_plan
 from wealth_investor.agents.decision_agent_ext.llm import answer_question, decision_llm, explain
 from wealth_investor.agents.decision_agent_ext.recommendation import recommend
 from wealth_investor.common import llm_client
-from wealth_investor.common.config import DATABASE_PATH, STALE_AFTER_HOURS, load_env
+from wealth_investor.common.config import (
+    DATABASE_PATH, MAX_REVISION_ROUNDS, STALE_AFTER_HOURS, load_env,
+)
 from wealth_investor.common.schemas import DecisionOutput
 from wealth_investor.data_agents import store
+from wealth_investor.pipeline.workflow_graph import WorkflowState, compile_workflow
 from wealth_investor.research import run_debates
 from wealth_investor.research.prompts import make_wording
 
@@ -63,21 +68,10 @@ def profile_for(risk: str, balance: float) -> UserProfile:
 
 
 def load_prices(db_path: Path, offline: bool, warnings: list[str]) -> pd.DataFrame:
-    """Daily history: download (and cache in SQLite), else the cached copy."""
+    """Use the Data Agent's completed daily history for forecasting."""
+    from wealth_investor.agents.analysis_agent.data_sources import load_historical_data
 
-    if not offline:
-        try:
-            from wealth_investor.agents.analysis_agent.data_sources import load_historical_data
-            history = load_historical_data()
-            try:
-                store.save_history(history, db_path)
-            except Exception as error:
-                warnings.append(f"Could not cache daily history: {error}")
-            return history
-        except Exception as error:
-            warnings.append(f"Daily history download failed ({type(error).__name__}); "
-                            "using the cached copy.")
-    return store.load_history(db_path)
+    return load_historical_data(db_path, refresh=not offline, warnings=warnings)
 
 
 def stale_agents(db_path: Path) -> list[str]:
@@ -98,16 +92,29 @@ def stale_agents(db_path: Path) -> list[str]:
 
 # ------------------------------------------------------------------ fact sheet
 
-def build_fact_sheet(profile, plan, negotiation, debates, ratings, rec, rec_note) -> dict:
+def build_fact_sheet(profile, portfolio, plan, negotiation, debates, ratings, rec, rec_note) -> dict:
     """Display-ready facts. The LLM may only use numbers that appear here."""
 
     actions = negotiation.approved_actions if negotiation.status == "APPROVED" else []
+    cash_after_plan = portfolio.cash + sum(
+        action.amount if action.action == ActionType.SELL else -action.amount
+        for action in actions
+    )
     return {
         "summary": plan.message,
+        "cash_after_plan": money(cash_after_plan),
+        "portfolio_before_plan": {
+            "total": money(portfolio.total_value()),
+            "cash": money(portfolio.cash),
+            "savings": money(portfolio.savings),
+            "holdings": {symbol: money(value) for symbol, value in portfolio.holdings.items()},
+        },
         "profile": {
+            "goal": profile.goal,
             "risk_level": profile.risk_level.value, "balance": money(profile.balance),
             "max_per_transaction": money(profile.max_per_transaction),
-            "max_asset_share": pct(profile.max_asset_share), "stop_loss": pct(profile.stop_loss),
+            "max_asset_share": f"{profile.max_asset_share:.2%}",
+            "stop_loss": f"{profile.stop_loss:.2%}",
             "allowed_categories": profile.allowed_categories,
         },
         "actions": [{"action": a.action.value, "symbol": a.symbol, "amount": money(a.amount),
@@ -146,8 +153,13 @@ def run_pipeline(
     debate_settings: dict | None = None,
     chat_fn=None,
     log: bool = True,
+    on_progress: Callable[[str, str], None] | None = None,
 ) -> DecisionOutput:
     """Run the full workflow once and return the checked plan with its explanation."""
+
+    def report(stage: str, status: str) -> None:
+        if on_progress is not None:
+            on_progress(stage, status)
 
     load_env()
     warnings = stale_agents(db_path) if log else []
@@ -178,8 +190,47 @@ def run_pipeline(
     savings_rate = load_savings_rate(profile.balance) if savings_rate is None else savings_rate
     peak = max(peak_value or 0.0, portfolio.total_value())
 
-    # 2. Analysis Agent + adapter
+    state: WorkflowState = {
+        "profile": profile,
+        "portfolio": portfolio,
+        "asset_types": asset_types,
+        "savings_rate": savings_rate,
+        "peak": peak,
+        "prices": prices,
+        "db_path": db_path,
+        "offline": offline,
+        "warnings": warnings,
+        "llm": llm,
+        "wording": wording,
+        "debate_settings": debate_settings,
+        "report": report,
+        "log": log,
+    }
+    # LangGraph's step cap. Each revision is 2 steps (Decision + Safety Guard), and a
+    # plan has at most one action per asset plus savings, so this never cuts the loop short.
+    max_actions = len(asset_types) + 1
+    return build_workflow().invoke(
+        state, config={"recursion_limit": 2 * MAX_REVISION_ROUNDS * max_actions + 10}
+    )["output"]
+
+
+def _load_data(state: WorkflowState) -> dict:
+    prices = state["prices"]
+    db_path = state["db_path"]
+    offline = state["offline"]
+    warnings = state["warnings"]
+    report = state["report"]
     history = prices if prices is not None else load_prices(db_path, offline, warnings)
+    report("data", "completed" if history is not None and not history.empty else "unavailable")
+    return {"history": history}
+
+
+def _analyze(state: WorkflowState) -> dict:
+    history = state["history"]
+    db_path = state["db_path"]
+    warnings = state["warnings"]
+    savings_rate = state["savings_rate"]
+    report = state["report"]
     try:
         analysis = (
             run_analysis(history, db_path=db_path)
@@ -198,15 +249,71 @@ def run_pipeline(
             analysis["predicted_next_return"]
         )
     results = to_results(analysis, savings_rate, db_path) if analysis is not None else []
+    report("analysis", "completed" if results else "unavailable")
+    report("risk", "completed" if results else "unavailable")
+    return {"analysis": analysis, "results": results}
 
-    # 3. Bull/Bear debate per asset, judged by the Decision Agent
+
+def _debate(state: WorkflowState) -> dict:
+    results = state["results"]
+    debate_settings = state["debate_settings"]
+    wording = state["wording"]
+    report = state["report"]
     debates = run_debates(results, debate_settings, wording)
+    report("debate", "completed" if debates else "skipped")
     ratings = {d.symbol: d.rating for d in debates}
+    return {"debates": debates, "ratings": ratings}
 
-    # 4. Debate-aware Decision Agent, then the Safety Guard negotiation
+
+def _decide(state: WorkflowState) -> dict:
+    if "outcome" in state:
+        outcome = revise_blocked_plan(state["outcome"], state["profile"], state["portfolio"])
+        return {
+            "revision_changed": outcome.plan is not state["plan"],
+            "outcome": outcome,
+            "plan": outcome.plan,
+        }
+
+    analysis = state["analysis"]
+    ratings = state["ratings"]
+    profile = state["profile"]
+    portfolio = state["portfolio"]
+    asset_types = state["asset_types"]
+    savings_rate = state["savings_rate"]
+    report = state["report"]
     plan = make_debate_aware_decisions(analysis, ratings, profile, portfolio,
                                        asset_types=asset_types, savings_rate=savings_rate)
-    outcome = negotiate(plan, profile, portfolio, asset_types, peak)
+    report("decision", "completed" if plan.status == "PROPOSED" else "no_action")
+    return {"plan": plan}
+
+
+def _check_safety(state: WorkflowState) -> dict:
+    previous = state.get("outcome")
+    rounds = previous.rounds if previous else []
+    outcome = check_plan(
+        state["plan"], state["profile"], state["portfolio"],
+        state["asset_types"], state["peak"], rounds,
+    )
+    return {"outcome": outcome}
+
+
+def _build_output(state: WorkflowState) -> dict:
+    outcome = state["outcome"]
+    report = state["report"]
+    analysis = state["analysis"]
+    ratings = state["ratings"]
+    results = state["results"]
+    profile = state["profile"]
+    portfolio = state["portfolio"]
+    asset_types = state["asset_types"]
+    savings_rate = state["savings_rate"]
+    peak = state["peak"]
+    debates = state["debates"]
+    llm = state["llm"]
+    warnings = state["warnings"]
+    log = state["log"]
+    db_path = state["db_path"]
+    report("guard", "halted" if outcome.report.trading_halted else outcome.status.lower())
 
     # 5. One outside-constraint recommendation (never applied automatically)
     rec, rec_note = None, ""
@@ -214,7 +321,7 @@ def run_pipeline(
         rec, rec_note = recommend(analysis, ratings, results, profile, portfolio,
                                   outcome.approved_actions, asset_types, savings_rate, peak)
 
-    facts = build_fact_sheet(profile, outcome.plan, outcome, debates, ratings, rec, rec_note)
+    facts = build_fact_sheet(profile, portfolio, outcome.plan, outcome, debates, ratings, rec, rec_note)
     text = explain(facts, llm)
 
     output = DecisionOutput(
@@ -230,7 +337,20 @@ def run_pipeline(
                           getattr(llm, "log", []), db_path)
         except Exception as error:
             output.warnings.append(f"Run not logged: {error}")
-    return output
+    return {"output": output}
+
+
+def build_workflow():
+    """Build the executable agent graph used by the CLI and Streamlit."""
+    return compile_workflow(
+        load_data=_load_data,
+        analysis_agent=_analyze,
+        debate_and_judge=_debate,
+        decision_agent=_decide,
+        safety_guard=_check_safety,
+        build_output=_build_output,
+    )
+
 
 
 # ------------------------------------------------------------------ CLI

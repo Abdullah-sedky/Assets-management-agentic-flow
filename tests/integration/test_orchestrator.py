@@ -10,8 +10,12 @@ import pytest
 
 from test_analysis_to_decision import synthetic_prices
 
-from wealth_investor.agents.decision_agent import ActionType, PortfolioState, RiskLevel
+from wealth_investor.agents.decision_agent import (
+    ActionType, DecisionPlan, PortfolioState, ProposedAction, RiskLevel,
+)
+from wealth_investor.agents.analysis_agent import analysis_agent
 from wealth_investor import orchestrator
+from wealth_investor.data_agents import store, sync
 from wealth_investor.orchestrator import apply_update, profile_for, run_pipeline
 
 TYPES = {"SPY": "market_etf", "QQQ": "growth_etf", "VNQ": "real_estate_etf",
@@ -26,9 +30,13 @@ def run(user="moderate", **kwargs):
 
 def test_full_pipeline_offline(tmp_path):
     db = tmp_path / "run.sqlite3"
-    out = run(db_path=db)
+    progress = []
+    out = run(db_path=db, on_progress=lambda stage, status: progress.append((stage, status)))
 
     assert out.guard_status == "APPROVED"
+    assert [stage for stage, _ in progress] == ["data", "analysis", "risk", "debate", "decision", "guard"]
+    assert [status for _, status in progress[:4]] == ["completed"] * 4
+    assert progress[-1] == ("guard", "approved")
     assert {d.symbol for d in out.debates} == set(TYPES)
     assert out.ratings and out.explanation
     assert sum(a.amount for a in out.approved_actions
@@ -41,6 +49,66 @@ def test_goal_text_is_understood(tmp_path):
     out = run("I want growth but can't lose more than 10%", db_path=tmp_path / "r.sqlite3")
     assert out.profile.risk_level == RiskLevel.MODERATE
     assert out.profile.stop_loss == 0.10
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_workflow_trains_on_daily_history_saved_by_data_agent(tmp_path, monkeypatch, offline):
+    db = tmp_path / "market.sqlite3"
+    history = synthetic_prices()
+    history["date"] = history["date"].dt.strftime("%Y-%m-%d")
+    history["close"] = history["adjusted_close"]
+    date = history["date"].max()
+    new_rows = history[history["date"] == date]
+    store.save_history(history if offline else history[history["date"] < date], db)
+
+    def refresh(path, symbols, now):
+        assert not offline
+        assert path == db
+        store.save_history(new_rows, path)
+        return []
+
+    captured = {}
+    forecast = analysis_agent.forecast_returns
+
+    def capture_training_data(data):
+        captured.update(data.groupby("symbol")["date"].max().to_dict())
+        return forecast(data)
+
+    monkeypatch.setattr(sync, "sync_daily", refresh)
+    monkeypatch.setattr(analysis_agent, "forecast_returns", capture_training_data)
+
+    out = run_pipeline(
+        use_llm=False, offline=offline, asset_types=TYPES, savings_rate=0.0176,
+        db_path=db, log=False,
+    )
+
+    assert captured == {symbol: date for symbol in TYPES}
+    assert {row.symbol: row.as_of for row in out.analyses} == {
+        symbol: date for symbol in TYPES
+    }
+
+
+def test_workflow_routes_blocked_plan_back_to_safety_guard(tmp_path, monkeypatch):
+    plan = DecisionPlan(
+        status="PROPOSED",
+        risk_level=RiskLevel.MODERATE,
+        risk_aversion=1,
+        actions=[ProposedAction(
+            action=ActionType.BUY, symbol="SPY", amount=30_000, reason="Test proposal",
+        )],
+    )
+    monkeypatch.setattr(orchestrator, "make_debate_aware_decisions", lambda *a, **kw: plan)
+
+    out = run_pipeline(
+        use_llm=False, prices=pd.DataFrame(), asset_types=TYPES,
+        savings_rate=0.0176, db_path=tmp_path / "run.sqlite3", log=False,
+    )
+
+    assert out.guard_status == "APPROVED"
+    assert [entry.status for entry in out.revisions] == ["BLOCKED", "APPROVED"]
+    assert out.revisions[0].rule == "TRANSACTION_LIMIT"
+    assert [action.amount for action in out.approved_actions] == [20_000]
+    assert out.fact_sheet["cash_after_plan"] == "$80,000.00"
 
 
 def test_analysis_reads_latest_live_bar_from_pipeline_database(tmp_path, monkeypatch):

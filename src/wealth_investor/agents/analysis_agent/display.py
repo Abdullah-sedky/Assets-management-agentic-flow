@@ -15,6 +15,9 @@ def print_results(results: pd.DataFrame) -> None:
         ),
         "MAE": results["mae"].map(lambda x: f"{x:.2%}"),
         "RMSE": results["rmse"].map(lambda x: f"{x:.2%}"),
+        "Train From": pd.to_datetime(results["training_start"]).dt.strftime("%Y-%m-%d"),
+        "Train Through": pd.to_datetime(results["training_through"]).dt.strftime("%Y-%m-%d"),
+        "Latest Close": pd.to_datetime(results["history_through"]).dt.strftime("%Y-%m-%d"),
     })
     risks = pd.DataFrame({
         "Asset": results["symbol"],
@@ -45,8 +48,7 @@ def print_results(results: pd.DataFrame) -> None:
     print(risks.to_string(index=False))
     print("\n========== SQLITE LIVE DATA ==========")
     print(live.to_string(index=False))
-    print("\n========== HISTORICAL DATA THROUGH ==========")
-    print(results[["symbol", "history_through"]].to_string(index=False))
+    print("\nTraining dates cover the daily return targets used to fit the selected model.")
+    print(" MAE and RMSE are daily return errors measured on the held-out period before refitting.")
     print("\n*Live Next Session is a PROVISIONAL what-if estimate, not a completed-day forecast.")
     print(" The partial-day move is based on raw closes; corporate actions may distort it.")
-    print(" MAE and RMSE evaluate the historical daily model, NOT this live scenario.")

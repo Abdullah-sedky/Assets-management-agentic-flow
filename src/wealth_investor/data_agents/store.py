@@ -63,6 +63,28 @@ CREATE TABLE IF NOT EXISTS runs (
     output_json TEXT,
     llm_log_json TEXT
 );
+CREATE TABLE IF NOT EXISTS paper_account (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    initial_cash REAL NOT NULL,
+    started_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS paper_trades (
+    trade_id INTEGER PRIMARY KEY,
+    batch_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    amount REAL NOT NULL,
+    shares REAL,
+    price REAL,
+    price_at TEXT,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_trades_batch ON paper_trades (batch_id);
+CREATE TABLE IF NOT EXISTS paper_values (
+    id INTEGER PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    value REAL NOT NULL
+);
 """
 
 

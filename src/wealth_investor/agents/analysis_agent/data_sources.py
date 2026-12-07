@@ -1,55 +1,35 @@
-"""Read historical prices and Norhan's live SQLite data (read-only)."""
+"""Read the Data Agent's completed daily history and live SQLite updates."""
 
 import sqlite3
-from datetime import time as clock_time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
-import yfinance as yf
-from wealth_investor.common.config import DATABASE_PATH
 
-SYMBOLS = ["SPY", "QQQ", "VNQ", "GLD", "AAPL"]
+from wealth_investor.common.config import DATABASE_PATH, SYMBOLS
+from wealth_investor.data_agents import store, sync
 
-def load_historical_data() -> pd.DataFrame:
-    """Download completed daily sessions; retain raw closes for live comparisons."""
-    now_ny = pd.Timestamp.now(tz="America/New_York")
-    today = now_ny.strftime("%Y-%m-%d")
-    # Ignore today's possibly incomplete vendor daily candle before 6 PM NY.
-    latest_allowed = (
-        today if now_ny.time() >= clock_time(18, 0)
-        else (now_ny - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    )
-    end_exclusive = (now_ny + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    frames = []
 
-    for symbol in SYMBOLS:
-        source = yf.Ticker(symbol).history(
-            start="2023-01-01", end=end_exclusive,
-            interval="1d", auto_adjust=False, actions=False
-        )
-        if source.empty or not {"Close", "Adj Close"}.issubset(source.columns):
-            raise ValueError(f"Missing historical daily close prices for {symbol}")
-
-        frame = pd.DataFrame({
-            "date": source.index.strftime("%Y-%m-%d"),
-            "symbol": symbol,
-            "close": source["Close"].to_numpy(),
-            "adjusted_close": source["Adj Close"].to_numpy(),
-        })
-        frame = frame[frame["date"] <= latest_allowed].copy()
-        for column in ("close", "adjusted_close"):
-            frame[column] = pd.to_numeric(frame[column], errors="coerce")
-        frame = frame.dropna(subset=["close", "adjusted_close"])
-        frame = frame[(frame["close"] > 0) & (frame["adjusted_close"] > 0)]
-        frame = frame.sort_values("date").drop_duplicates("date", keep="last")
-        frame["daily_return"] = frame["adjusted_close"].pct_change(
-            fill_method=None
-        )
-        if len(frame) < 50:
-            raise ValueError(f"Not enough completed daily prices for {symbol}")
-        frames.append(frame)
-
-    return pd.concat(frames, ignore_index=True)
+def load_historical_data(
+    db_path: Path | None = None, *, refresh: bool = True,
+    warnings: list[str] | None = None,
+) -> pd.DataFrame:
+    """Refresh through the Data Agent, then read the shared daily training data."""
+    path = DATABASE_PATH if db_path is None else db_path
+    if refresh:
+        try:
+            results = sync.sync_daily(path, SYMBOLS, datetime.now(timezone.utc))
+        except Exception as error:
+            if warnings is not None:
+                warnings.append(f"Daily data sync failed ({type(error).__name__}); using saved history.")
+        else:
+            if warnings is not None:
+                failed = [result.symbol for result in results if result.status == "error"]
+                if failed:
+                    warnings.append(
+                        f"Daily data sync failed for {', '.join(failed)}; using their saved history."
+                    )
+    return store.load_history(path)
 
 
 def load_database_updates(db_path: Path | None = None):
