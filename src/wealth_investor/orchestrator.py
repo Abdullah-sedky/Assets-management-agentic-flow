@@ -209,9 +209,10 @@ def run_pipeline(
     # LangGraph's step cap. Each revision is 2 steps (Decision + Safety Guard), and a
     # plan has at most one action per asset plus savings, so this never cuts the loop short.
     max_actions = len(asset_types) + 1
-    return build_workflow().invoke(
-        state, config={"recursion_limit": 2 * MAX_REVISION_ROUNDS * max_actions + 10}
-    )["output"]
+    with llm_client.run_budget():  # caps LLM calls, stops retrying a dead provider
+        return build_workflow().invoke(
+            state, config={"recursion_limit": 2 * MAX_REVISION_ROUNDS * max_actions + 10}
+        )["output"]
 
 
 def _load_data(state: WorkflowState) -> dict:

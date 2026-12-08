@@ -61,6 +61,14 @@ LLM_FALLBACKS = [
 LLM_TEMPERATURE = 0
 LLM_TIMEOUT_SECONDS = 30
 
+# Spending limits. The free-tier keys are shared by every account.
+LLM_MAX_OUTPUT_TOKENS = 1500  # per call; reasoning models count their thinking too
+LLM_MAX_CALLS_PER_RUN = 100  # provider attempts in one run (a normal run uses ~30)
+LLM_MAX_FAILED_CHAINS = 3  # after this many calls where every provider failed, stop trying
+
+# Social sentiment: a score from a handful of posts is trivial to fake
+SOCIAL_MIN_LABELLED_POSTS = 10
+
 # Data agent schedules
 FUNDAMENTALS_REFRESH_HOURS = 24
 SOCIAL_REFRESH_HOURS = 24

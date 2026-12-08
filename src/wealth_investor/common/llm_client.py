@@ -10,6 +10,10 @@ from __future__ import annotations
 import os
 import re
 from typing import Callable
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from . import config
 
@@ -23,6 +27,57 @@ THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 class LLMUnavailable(RuntimeError):
     """No provider answered (no key, offline, rate limited...)."""
+
+class LLMBudgetExceeded(LLMUnavailable):
+    """Call budget used up, or the providers keep failing.
+
+    Subclass of LLMUnavailable, so every caller that already falls back
+    to template text handles it without changes.
+    """
+
+
+class RunBudget:
+    """Counts provider attempts for one run and opens a circuit breaker."""
+
+    def __init__(self, max_calls: int = config.LLM_MAX_CALLS_PER_RUN,
+                 max_failed_chains: int = config.LLM_MAX_FAILED_CHAINS) -> None:
+        self.max_calls = max_calls
+        self.max_failed_chains = max_failed_chains
+        self.calls = 0
+        self.failed_chains = 0
+        self._lock = threading.Lock()
+
+    def spend(self) -> None:
+        with self._lock:
+            if self.failed_chains >= self.max_failed_chains:
+                raise LLMBudgetExceeded("providers keep failing; skipping the LLM for this run")
+            if self.calls >= self.max_calls:
+                raise LLMBudgetExceeded(f"LLM call budget used up ({self.max_calls} calls)")
+            self.calls += 1
+
+    def chain_ok(self) -> None:
+        with self._lock:
+            self.failed_chains = 0
+
+    def chain_failed(self) -> None:
+        with self._lock:
+            self.failed_chains += 1
+
+
+_budget: ContextVar[RunBudget | None] = ContextVar("llm_run_budget", default=None)
+
+
+@contextmanager
+def run_budget(max_calls: int = config.LLM_MAX_CALLS_PER_RUN,
+               max_failed_chains: int = config.LLM_MAX_FAILED_CHAINS) -> Iterator[RunBudget]:
+    """Limit every LLM call made inside the `with` block."""
+
+    budget = RunBudget(max_calls, max_failed_chains)
+    token = _budget.set(budget)
+    try:
+        yield budget
+    finally:
+        _budget.reset(token)
 
 
 def chat(provider: str, model: str, system: str, user: str,
@@ -42,6 +97,7 @@ def chat(provider: str, model: str, system: str, user: str,
     reply = client.chat.completions.create(
         model=model,
         temperature=temperature,
+        max_tokens=config.LLM_MAX_OUTPUT_TOKENS,
         messages=[{"role": "system", "content": system},
                   {"role": "user", "content": user}],
     )
@@ -56,18 +112,24 @@ def chat(provider: str, model: str, system: str, user: str,
 
 def chat_with_fallback(role: str, system: str, user: str,
                        chat_fn: Callable[..., str] = chat) -> str:
-    """The role's provider first, then the other one. Raises LLMUnavailable."""
-
     first = config.LLM_ROLES[role]
     order = [first] + [c for c in config.LLM_FALLBACKS if c != first]
     errors = []
+    budget = _budget.get()
 
     for name, model_id in order:
+        if budget is not None:
+            budget.spend()  # outside the try: a spent budget must stop the whole chain
         try:
-            return chat_fn(name, model_id, system, user)
+            answer = chat_fn(name, model_id, system, user)
+            if budget is not None:
+                budget.chain_ok()
+            return answer
         except Exception as error:  # network, rate limit, missing key...
             errors.append(f"{name}: {type(error).__name__}: {error}")
 
+    if budget is not None:
+        budget.chain_failed()
     raise LLMUnavailable("; ".join(errors))
 
 
